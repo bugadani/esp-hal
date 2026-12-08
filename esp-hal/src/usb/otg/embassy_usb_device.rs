@@ -1,18 +1,10 @@
 //! USB OTG device driver for embassy-usb (Synopsys DWC).
 
-use embassy_usb_driver::{
-    EndpointAddress,
-    EndpointAllocError,
-    EndpointConfig,
-    EndpointDisabledError,
-    EndpointError,
-    Event,
-    Speed,
-    Unsupported,
-};
+use embassy_usb_driver::{EndpointAddress, EndpointAllocError, EndpointType, Event, Unsupported};
 pub use embassy_usb_synopsys_otg::Config;
 use embassy_usb_synopsys_otg::{
     Bus as OtgBus,
+    ControlPipe,
     Driver as OtgDriver,
     Endpoint,
     In,
@@ -21,11 +13,11 @@ use embassy_usb_synopsys_otg::{
     otg_v1::Otg,
 };
 
-use crate::usb::otg::{Usb, UsbMutex};
+use crate::usb::otg::Usb;
 
 /// Asynchronous USB driver.
 pub struct Driver<'d> {
-    inner: OtgDriver<'d, UsbMutex>,
+    inner: OtgDriver<'d>,
     _usb: Usb<'d>,
 }
 
@@ -42,9 +34,6 @@ impl<'d> Driver<'d> {
             regs: unsafe { Otg::from_ptr(info.register_ptr.cast_mut()) },
             state: peri.embassy_device_state(),
             fifo_depth_words: info.fifo_depth_words as u16,
-            tx_fifo_count: info.tx_fifo_count,
-            // The high-speed core misses a bus reset while GATEHCLK is set.
-            hclk_gating: false,
             extra_rx_fifo_words: info.rx_fifo_extra_words,
             phy_type: info.phy_type,
             calculate_trdt_fn: |_| 5,
@@ -57,52 +46,55 @@ impl<'d> Driver<'d> {
 }
 
 impl<'d> embassy_usb_driver::Driver<'d> for Driver<'d> {
-    type EndpointOut = Endpoint<'d, Out, UsbMutex>;
-    type EndpointIn = Endpoint<'d, In, UsbMutex>;
+    type EndpointOut = Endpoint<'d, Out>;
+    type EndpointIn = Endpoint<'d, In>;
+    type ControlPipe = ControlPipe<'d>;
     type Bus = Bus<'d>;
-
-    fn max_speed(&self) -> Speed {
-        self.inner.max_speed()
-    }
 
     fn alloc_endpoint_in(
         &mut self,
-        config: &EndpointConfig,
+        ep_type: EndpointType,
+        ep_addr: Option<EndpointAddress>,
+        max_packet_size: u16,
+        interval_ms: u8,
     ) -> Result<Self::EndpointIn, EndpointAllocError> {
-        self.inner.alloc_endpoint_in(config)
+        self.inner
+            .alloc_endpoint_in(ep_type, ep_addr, max_packet_size, interval_ms)
     }
 
     fn alloc_endpoint_out(
         &mut self,
-        config: &EndpointConfig,
+        ep_type: EndpointType,
+        ep_addr: Option<EndpointAddress>,
+        max_packet_size: u16,
+        interval_ms: u8,
     ) -> Result<Self::EndpointOut, EndpointAllocError> {
-        self.inner.alloc_endpoint_out(config)
+        self.inner
+            .alloc_endpoint_out(ep_type, ep_addr, max_packet_size, interval_ms)
     }
 
-    fn start(self, control_max_packet_size: u16) -> Self::Bus {
-        Bus {
-            inner: self.inner.start(control_max_packet_size),
-            inited: false,
-            _usb: self._usb,
-        }
+    fn start(self, control_max_packet_size: u16) -> (Self::Bus, Self::ControlPipe) {
+        let (bus, cp) = self.inner.start(control_max_packet_size);
+
+        (
+            Bus {
+                inner: bus,
+                inited: false,
+                _usb: self._usb,
+            },
+            cp,
+        )
     }
 }
 
 /// Asynchronous USB bus used internally by embassy-usb.
 pub struct Bus<'d> {
-    inner: OtgBus<'d, UsbMutex>,
+    inner: OtgBus<'d>,
     inited: bool,
     _usb: Usb<'d>,
 }
 
 impl<'d> Bus<'d> {
-    fn ensure_init(&mut self) {
-        if !self.inited {
-            self.init();
-            self.inited = true;
-        }
-    }
-
     fn init(&mut self) {
         let i = self._usb.info();
         (i.enable_device_mode)();
@@ -128,56 +120,27 @@ impl<'d> Bus<'d> {
 
 impl<'d> embassy_usb_driver::Bus for Bus<'d> {
     async fn poll(&mut self) -> Event {
-        self.ensure_init();
+        if !self.inited {
+            self.init();
+            self.inited = true;
+        }
+
         self.inner.poll().await
     }
 
-    fn control_max_packet_size(&self) -> usize {
-        self.inner.control_max_packet_size()
-    }
-
-    async fn control_data_out(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        self.inner.control_data_out(buf).await
-    }
-
-    async fn control_data_in(
-        &mut self,
-        data: &[u8],
-        needs_zlp: bool,
-    ) -> Result<(), EndpointDisabledError> {
-        self.inner.control_data_in(data, needs_zlp).await
-    }
-
-    async fn control_accept(&mut self) {
-        self.inner.control_accept().await
-    }
-
-    async fn control_reject(&mut self) {
-        self.inner.control_reject().await
-    }
-
-    async fn control_accept_set_address(&mut self, addr: u8) {
-        self.inner.control_accept_set_address(addr).await
-    }
-
-    async fn endpoint_set_stalled(&mut self, ep_addr: EndpointAddress, stalled: bool) {
-        self.inner.endpoint_set_stalled(ep_addr, stalled).await
+    fn endpoint_set_stalled(&mut self, ep_addr: EndpointAddress, stalled: bool) {
+        self.inner.endpoint_set_stalled(ep_addr, stalled)
     }
 
     fn endpoint_is_stalled(&mut self, ep_addr: EndpointAddress) -> bool {
         self.inner.endpoint_is_stalled(ep_addr)
     }
 
-    async fn endpoint_set_enabled(&mut self, ep_addr: EndpointAddress, enabled: bool) {
-        self.inner.endpoint_set_enabled(ep_addr, enabled).await
-    }
-
-    fn endpoint_is_enabled(&mut self, ep_addr: EndpointAddress) -> bool {
-        self.inner.endpoint_is_enabled(ep_addr)
+    fn endpoint_set_enabled(&mut self, ep_addr: EndpointAddress, enabled: bool) {
+        self.inner.endpoint_set_enabled(ep_addr, enabled)
     }
 
     async fn enable(&mut self) {
-        self.ensure_init();
         self.inner.enable().await
     }
 

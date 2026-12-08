@@ -1,4 +1,4 @@
-//! USB HID host example using embassy-usb.
+//! USB HID host example using embassy-usb-host.
 //!
 //! This example should be built in release mode.
 //!
@@ -15,10 +15,7 @@
 #![no_main]
 
 use embassy_executor::Spawner;
-use embassy_usb::{
-    class::hid::host::HidHost,
-    host::{BusRoute, BusState},
-};
+use embassy_usb_host::{BusRoute, BusState, class::hid::HidHost};
 use esp_backtrace as _;
 use esp_hal::{
     timer::timg::TimerGroup,
@@ -46,7 +43,7 @@ async fn main(_spawner: Spawner) {
     };
     let usb = Usb::new_fs(peripherals.USB_FS, dp, dm);
     static BUS_STATE: BusState = BusState::new();
-    let (mut bus_ctrl, bus) = embassy_usb::host::bus(Driver::new(usb), &BUS_STATE);
+    let (mut bus_ctrl, bus) = embassy_usb_host::bus(Driver::new(usb), &BUS_STATE);
     info!("USB host initialized, waiting for device...");
 
     loop {
